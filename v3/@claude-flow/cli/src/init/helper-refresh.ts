@@ -24,6 +24,7 @@ import {
 } from './helper-signing.js';
 import { ensureCommonJsCompanions } from './helper-companions.js';
 import { verifyInstalledCriticalHelpers } from './helper-integrity.js';
+import { refreshPolicy, trackedFilesIn } from './git-tracked.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -86,6 +87,12 @@ interface RefreshResult {
   /** Critical helper names differing from this CLI's signed manifest. A locked
    *  or newer install reports these without replacing its content. */
   tampered?: string[];
+  /** The refresh deliberately did nothing because the repo owns these helpers
+   *  (git tracks them) or `RUFLO_HELPERS_REFRESH=off`. Expected, not an
+   *  integrity failure, so callers must not print the tamper warning. */
+  skipped?: string;
+  /** With `skipped`: the installed stamp is older than this CLI. */
+  stale?: { from: string; to: string };
 }
 
 /**
@@ -422,6 +429,35 @@ function inspectProtectedHelpers(
   };
 }
 
+/**
+ * Never rewrite helpers a git repo tracks. A committed helper belongs to the
+ * repo; a CLI that merely runs inside the checkout must not dirty it, and with
+ * a forward-only refresh no committed version could stay clean across machines
+ * running different CLIs. Tracked helpers are updated by an explicit
+ * `ruflo init --upgrade`. This also covers the #3565 tamper-heal: for a tracked
+ * file, git history is the integrity record.
+ *
+ * Policy via RUFLO_HELPERS_REFRESH (untracked | always | off), see git-tracked.ts.
+ * If the dir is inside a git work tree and git cannot answer, fail safe and
+ * treat the helpers as tracked.
+ */
+function inspectTrackedHelpers(helpersDir: string, version: string): RefreshResult | null {
+  const policy = refreshPolicy();
+  if (policy === 'always') return null;
+  if (policy === 'off') return { refreshed: false, skipped: 'RUFLO_HELPERS_REFRESH=off' };
+  const tracked = trackedFilesIn(helpersDir, [...CRITICAL_HELPERS, HELPERS_STAMP_FILE, HELPERS_MANIFEST_FILE]);
+  if (tracked !== null && tracked.length === 0) return null;
+  let stamped = '';
+  try { stamped = fs.readFileSync(path.join(helpersDir, HELPERS_STAMP_FILE), 'utf-8').trim(); } catch { /* unstamped */ }
+  return {
+    refreshed: false,
+    skipped: tracked === null
+      ? 'helpers are inside a git work tree and git could not confirm they are untracked'
+      : `helpers are tracked by git (${tracked.join(', ')})`,
+    ...(stamped && stamped !== version ? { stale: { from: stamped, to: version } } : {}),
+  };
+}
+
 async function refreshOneHelpersDirLocked(
   helpersDir: string,
   version: string,
@@ -470,6 +506,9 @@ async function refreshOneHelpersDir(
   opts: RefreshOptions,
 ): Promise<RefreshResult> {
   if (!fs.existsSync(path.join(helpersDir, 'hook-handler.cjs'))) return { refreshed: false };
+  // Repo-owned (git-tracked) helpers are never rewritten by a passing CLI.
+  const trackedResult = inspectTrackedHelpers(helpersDir, version);
+  if (trackedResult) return trackedResult;
   // Verify protected installs without creating even a transient refresh lock.
   const protectedResult = inspectProtectedHelpers(helpersDir, version, opts);
   if (protectedResult) return protectedResult;

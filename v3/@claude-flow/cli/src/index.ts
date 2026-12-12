@@ -194,6 +194,12 @@ export class CLI {
             // Integrity failure = potential on-disk tampering of hook code. Warn
             // loudly (not silent) — the existing project helpers were left intact.
             this.output.printWarning(`Skipped helper auto-refresh — ${r.blocked}. Reinstall @claude-flow/cli from a trusted source.`);
+          } else if (r.skipped) {
+            // Repo-owned (git-tracked) helpers, or RUFLO_HELPERS_REFRESH=off. Expected,
+            // not tampering: report in verbose mode only.
+            if (this.output.isVerbose()) {
+              this.output.printDebug(`Helper auto-refresh skipped — ${r.skipped}${r.stale ? ` (stamp ${r.stale.from}, CLI ${r.stale.to}; run \`ruflo init --upgrade\` to update)` : ''}`);
+            }
           } else if (r.healed) {
             // #3565: a critical helper's stamp matched but its on-disk content
             // didn't hash-match the signed manifest — restored, but always

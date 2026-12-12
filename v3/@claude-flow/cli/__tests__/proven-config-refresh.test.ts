@@ -96,3 +96,25 @@ describe('adoptSignedConfig (ADR-177 propagation)', () => {
     expect(r.adopted).toBe(false);
   });
 });
+
+describe('adoptSignedConfig: git-tracked config is repo-owned', () => {
+  it('does not write when the adopted config is tracked; RUFLO_HELPERS_REFRESH=always overrides', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const cwd = project();
+    const git = (...a: string[]) => execFileSync('git', ['-C', cwd, ...a], { stdio: 'ignore' });
+    git('init', '-q');
+    writeFileSync(join(cwd, '.claude', ADOPTED_CONFIG_FILE), '{"championId":"old"}');
+    git('add', '-f', '.claude/' + ADOPTED_CONFIG_FILE);
+    const signed = signProvenConfig(manifest(), kp.privateKey);
+    const r = adoptSignedConfig(cwd, signed, env, { pubkeyPem: kp.publicKey });
+    expect(r.adopted).toBe(false);
+    expect(r.skipped).toMatch(/tracked by git/);
+    expect(readFileSync(join(cwd, '.claude', ADOPTED_CONFIG_FILE), 'utf-8')).toBe('{"championId":"old"}');
+    expect(existsSync(join(cwd, '.claude', PROVEN_CONFIG_STAMP))).toBe(false);
+
+    process.env.RUFLO_HELPERS_REFRESH = 'always';
+    try {
+      expect(adoptSignedConfig(cwd, signed, env, { pubkeyPem: kp.publicKey }).adopted).toBe(true);
+    } finally { delete process.env.RUFLO_HELPERS_REFRESH; }
+  });
+});

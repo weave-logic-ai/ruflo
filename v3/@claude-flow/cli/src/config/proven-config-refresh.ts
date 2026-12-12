@@ -20,6 +20,7 @@ import { createRequire } from 'module';
 import { getInstalledCliVersion } from '../init/helper-refresh.js';
 import { evaluateForAdoption, type InstallEnv, type SignedProvenConfig } from './proven-config.js';
 import { unpackProvenConfigRvfa } from './proven-config-rvfa.js';
+import { refreshPolicy, trackedFilesIn } from '../init/git-tracked.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -126,6 +127,18 @@ export function adoptSignedConfig(
     let stamped = '';
     try { stamped = fs.readFileSync(path.join(claudeDir, PROVEN_CONFIG_STAMP), 'utf-8').trim(); } catch { /* unstamped */ }
     if (stamped === championId) return { adopted: false }; // already current — fast path
+
+    // A repo that commits the adopted config (or its stamp) owns it; a passing
+    // CLI must not rewrite it. RUFLO_HELPERS_REFRESH=always opts out. Fail safe
+    // when git cannot answer inside a work tree.
+    if (refreshPolicy() !== 'always') {
+      const tracked = trackedFilesIn(claudeDir, [ADOPTED_CONFIG_FILE, PROVEN_CONFIG_STAMP]);
+      if (tracked === null || tracked.length > 0) {
+        return { adopted: false, skipped: tracked === null
+          ? 'inside a git work tree and git could not confirm the proven config is untracked'
+          : `proven config is tracked by git (${tracked.join(', ')})` };
+      }
+    }
 
     const decision = evaluateForAdoption(signed, env, opts.pubkeyPem);
     if (!decision.adopt) {
